@@ -1,0 +1,38 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/hive_parquet",
+    "crates/extract_pt",
+    "crates/extract_ob",
+]
+
+[workspace.package]
+edition = "2021"
+license = "UNLICENSED"
+version = "0.1.0"
+
+[workspace.dependencies]
+anyhow = "1"
+arrow = { version = "59", default-features = false }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+# rust_backend (miniz_oxide): fallback gzip only. Hot path is libdeflate.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+hive_parquet = { path = "crates/hive_parquet" }
+indicatif = "0.17"
+memchr = "2"
+# snap/brotli/lz4/gzip codecs unused — writes are zstd only.
+parquet = { version = "59", default-features = false, features = ["arrow", "zstd"] }
+pyo3 = { version = "0.25", features = ["extension-module"] }
+rayon = "1"
+serde_json = "1"
+simd-json = "0.14"
+walkdir = "2"
+# Read-only deflate. zip 2's `deflate` also enables zopfli (write encoder); no flate2-only feature.
+zip = { version = "2", default-features = false, features = ["deflate"] }
+lexical-core = { version = "1", default-features = false, features = ["parse-floats", "parse-integers"] }
+libdeflater = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

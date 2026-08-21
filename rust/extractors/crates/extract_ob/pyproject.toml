@@ -1,0 +1,14 @@
+[build-system]
+requires = ["maturin>=1.7,<2"]
+build-backend = "maturin"
+
+[project]
+name = "extract_ob"
+version = "0.1.0"
+description = "Native Rust UDF: spot order-book → Hive Parquet"
+requires-python = ">=3.11"
+
+[tool.maturin]
+manifest-path = "Cargo.toml"
+module-name = "extract_ob"
+features = ["python"]

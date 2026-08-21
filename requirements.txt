@@ -1,0 +1,10 @@
+clickhouse-driver>=0.2.6
+clickhouse-connect
+psycopg[binary]>=3.2
+orjson>=3.9
+pyarrow
+numpy
+polars
+psutil>=5.9.0
+tqdm>=4.66
+pytest>=8.0

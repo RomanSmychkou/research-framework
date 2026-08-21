@@ -1,0 +1,31 @@
+[package]
+name = "extract_pt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "extract_pt"
+path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "extract-pt"
+path = "src/main.rs"
+
+[features]
+default = []
+python = ["dep:pyo3"]
+
+[dependencies]
+anyhow.workspace = true
+arrow.workspace = true
+clap.workspace = true
+flate2.workspace = true
+hive_parquet.workspace = true
+indicatif.workspace = true
+lexical-core.workspace = true
+memchr.workspace = true
+rayon.workspace = true
+mimalloc = { version = "0.1", default-features = false }
+pyo3 = { workspace = true, optional = true }

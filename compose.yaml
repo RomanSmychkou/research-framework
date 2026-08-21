@@ -1,0 +1,84 @@
+name: research-framework
+
+services:
+  clickhouse:
+    image: ${CLICKHOUSE_SERVER_IMAGE:-clickhouse/clickhouse-server:26.6.1.1193}
+    ports:
+      - "127.0.0.1:8123:8123"
+      - "127.0.0.1:9000:9000"
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+      - ./containers/clickhouse_db/clickhouse/docker-entrypoint-initdb.d:/docker-entrypoint-initdb.d:ro
+    environment:
+      CLICKHOUSE_DB: ${CLICKHOUSE_DATABASE:-crypto_db}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-default}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    healthcheck:
+      test: ["CMD", "clickhouse-client", "--query", "SELECT 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  postgresql:
+    image: ${POSTGRES_IMAGE:-postgres:16.6-bookworm}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgresql_data:/var/lib/postgresql/data
+      - ./containers/postgresql_db/postgresql/docker-entrypoint-initdb.d:/docker-entrypoint-initdb.d:ro
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-crypto_db}
+      POSTGRES_USER: ${POSTGRES_USER:-crypto_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-crypto_db_dev_password}
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\"",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  app:
+    build:
+      context: .
+      # The dev target includes pytest and Ruff for the canonical happy path.
+      target: ${APP_TARGET:-dev}
+    profiles: ["app"]
+    working_dir: /app
+    environment:
+      PYTHONPATH: /app/src:/app
+      QUANT_PROJECT_ROOT: /app
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_PORT: "9000"
+      CLICKHOUSE_HTTP_PORT: "8123"
+      CLICKHOUSE_DATABASE: ${CLICKHOUSE_DATABASE:-crypto_db}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-default}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-}
+      POSTGRES_HOST: postgresql
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: ${POSTGRES_DB:-crypto_db}
+      POSTGRES_SCHEMA: ${POSTGRES_SCHEMA:-crypto_db}
+      POSTGRES_USER: ${POSTGRES_USER:-crypto_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-crypto_db_dev_password}
+    volumes:
+      - ./data_storage:/app/data_storage
+    # The dev Dockerfile has a shell entrypoint for `docker run`; Compose
+    # commands should be able to select the happy path directly.
+    entrypoint: []
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+      postgresql:
+        condition: service_healthy
+    command: ["bash"]
+    stdin_open: true
+    tty: true
+
+volumes:
+  clickhouse_data:
+  postgresql_data:
