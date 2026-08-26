@@ -6,13 +6,13 @@ use arrow::datatypes::Schema;
 use arrow::record_batch::RecordBatch;
 use hive_parquet::{
     coalesce_requested_files, concat_parquet_bytes, constant_dictionary_array,
-    dictionary_from_codes_owned, hive_partition_dir, inflate_zip_member_libdeflate,
-    list_struct_f64_from_flat_owned, load_dotenv, ms_to_utc_us_array_owned, print_run_config,
-    remove_source_outputs, requested_file_parquet_path, source_already_extracted,
-    spot_orderbook_schema,
-    utc_day_range_ms, write_ob_row_group_bytes_ex, TimeWindow, TsFilter, YyyymmCursorU32,
-    ObFlatCols, ParquetSink, RequestedFile, UPDATE_TYPE_LABELS, PARQUET_ROOT,
-    SPOT_ORDERBOOK_ROWS_PER_GROUP, SPOT_ORDERBOOK_SORT_BY, ZSTD_LEVEL,
+    dictionary_from_codes_owned, finalize_parquet_shards, hive_partition_dir,
+    inflate_zip_member_libdeflate, list_struct_f64_from_flat_owned, load_dotenv,
+    ms_to_utc_us_array_owned, print_run_config, remove_source_outputs, requested_file_parquet_path,
+    source_already_extracted, spot_orderbook_schema, unique_staging_path, utc_day_range_ms,
+    write_ob_row_group_bytes_ex, TimeWindow, TsFilter, YyyymmCursorU32, ObFlatCols, ParquetSink,
+    RequestedFile, UPDATE_TYPE_LABELS, PARQUET_ROOT, SPOT_ORDERBOOK_ROWS_PER_GROUP,
+    SPOT_ORDERBOOK_SORT_BY, ZSTD_LEVEL,
 };
 use indicatif::{ProgressBar, ProgressStyle};
 use memchr::memchr;
@@ -29,11 +29,68 @@ use zip::ZipArchive;
 
 const JSONL_READ_CHUNK: usize = 8 << 20;
 static REQUESTED_OUTPUTS: OnceLock<RwLock<HashMap<String, PathBuf>>> = OnceLock::new();
+static REQUESTED_FINALS: OnceLock<RwLock<HashMap<String, PathBuf>>> = OnceLock::new();
 
 fn requested_output(stem: &str) -> Option<PathBuf> {
     REQUESTED_OUTPUTS
         .get()
         .and_then(|m| m.read().ok()?.get(stem).cloned())
+}
+
+fn requested_final(stem: &str) -> Option<PathBuf> {
+    REQUESTED_FINALS
+        .get()
+        .and_then(|m| m.read().ok()?.get(stem).cloned())
+}
+
+fn register_requested_outputs(jobs: &[(RequestedFile, TimeWindow)]) -> Result<()> {
+    let outputs = REQUESTED_OUTPUTS.get_or_init(|| RwLock::new(HashMap::new()));
+    let finals = REQUESTED_FINALS.get_or_init(|| RwLock::new(HashMap::new()));
+    let mut outputs = outputs
+        .write()
+        .map_err(|_| anyhow!("output registry poisoned"))?;
+    let mut finals = finals
+        .write()
+        .map_err(|_| anyhow!("final dest registry poisoned"))?;
+    outputs.clear();
+    finals.clear();
+    for (file, _) in jobs {
+        let stem = source_stem(&file.path);
+        let dest = requested_file_parquet_path(file, "ob")?;
+        let shard = unique_staging_path(&format!("ob-{stem}"));
+        outputs.insert(stem.clone(), shard);
+        finals.insert(stem, dest);
+    }
+    Ok(())
+}
+
+fn publish_chunk_parquets() -> Result<()> {
+    let outputs = REQUESTED_OUTPUTS
+        .get()
+        .ok_or_else(|| anyhow!("output registry missing"))?;
+    let finals = REQUESTED_FINALS
+        .get()
+        .ok_or_else(|| anyhow!("final dest registry missing"))?;
+    let outputs = outputs
+        .read()
+        .map_err(|_| anyhow!("output registry poisoned"))?;
+    let finals = finals
+        .read()
+        .map_err(|_| anyhow!("final dest registry poisoned"))?;
+    let mut by_dest: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
+    for (stem, shard) in outputs.iter() {
+        let Some(dest) = finals.get(stem) else {
+            continue;
+        };
+        by_dest.entry(dest.clone()).or_default().push(shard.clone());
+    }
+    drop(outputs);
+    drop(finals);
+    for (dest, mut shards) in by_dest {
+        shards.sort();
+        finalize_parquet_shards(&shards, &dest)?;
+    }
+    Ok(())
 }
 /// Keep fully-decoded JSONL in RAM up to this size for within-file parallel / libdeflate path.
 const MAX_IN_MEMORY_JSONL: u64 = 2 << 30; // 2 GiB
@@ -392,7 +449,7 @@ fn resolve_lake_root() -> PathBuf {
 }
 
 fn expected_ob_paths(_path: &Path, stem: &str) -> Vec<PathBuf> {
-    requested_output(stem).into_iter().collect()
+    requested_final(stem).into_iter().collect()
 }
 
 fn dest_for_partition(topic: &str, yyyymm: u32, source_stem: &str) -> PathBuf {
@@ -1713,14 +1770,7 @@ pub fn run_extract(
     if jobs.is_empty() {
         return Ok(ExtractStats::default());
     }
-    let outputs = REQUESTED_OUTPUTS.get_or_init(|| RwLock::new(HashMap::new()));
-    {
-        let mut outputs = outputs.write().map_err(|_| anyhow!("output registry poisoned"))?;
-        for (file, _) in &jobs {
-            let stem = source_stem(&file.path);
-            outputs.insert(stem, requested_file_parquet_path(file, "ob")?);
-        }
-    }
+    register_requested_outputs(&jobs)?;
 
     let parallel_mode = if jobs.len() == 1 && workers > 1 {
         "within-file"
@@ -1858,6 +1908,8 @@ pub fn run_extract(
             ));
         }
     }
+
+    publish_chunk_parquets()?;
 
     if !quiet {
         let elapsed = started.elapsed().as_secs_f64().max(1e-9);

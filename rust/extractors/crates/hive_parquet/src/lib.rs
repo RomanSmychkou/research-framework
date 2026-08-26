@@ -36,8 +36,9 @@ pub use ob_fast_write::{
     write_ob_row_group_bytes_ex, write_ob_row_group_file, ObFlatCols,
 };
 pub use sink::{
-    concat_parquet_files, inflate_gzip_file_libdeflate, inflate_zip_member_libdeflate,
-    merge_parquet_shards, write_single_row_group_file, ParquetSink,
+    concat_parquet_files, finalize_parquet_shards, inflate_gzip_file_libdeflate,
+    inflate_zip_member_libdeflate, merge_parquet_shards, unique_staging_path,
+    write_single_row_group_file, ParquetSink,
 };
 pub use requested_file::{coalesce_requested_files, RequestedFile};
 pub use time_window::{

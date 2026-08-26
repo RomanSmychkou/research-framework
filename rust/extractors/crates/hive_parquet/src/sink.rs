@@ -14,10 +14,98 @@ use parquet::schema::types::ColumnPath;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use crate::arrow_util::prepare_table;
 use crate::scheme::ZSTD_LEVEL;
+
+static STAGING_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Unique parquet path in the process temp dir (short, not on the hive bind-mount).
+pub fn unique_staging_path(label: &str) -> PathBuf {
+    let n = STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
+    let safe: String = label
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(80)
+        .collect();
+    std::env::temp_dir().join(format!(
+        "rf-{}-{}-{n}.parquet",
+        std::process::id(),
+        safe
+    ))
+}
+
+/// Stage parquet bytes in the container temp dir, not next to `dest`.
+///
+/// Hive output paths with 64-char hashes exceed Windows MAX_PATH once bind-mounted
+/// from Docker Desktop. `rename()` of `file.parquet.tmp` on that mount returns ENOENT.
+pub(crate) fn staging_tmp_path(dest: &Path) -> PathBuf {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let n = STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut hasher = DefaultHasher::new();
+    dest.hash(&mut hasher);
+    std::env::temp_dir().join(format!(
+        "rf-{}-{n}-{:016x}.tmp",
+        std::process::id(),
+        hasher.finish()
+    ))
+}
+
+/// Replace `dest` with `tmp` by copy. Do not rename across filesystems.
+///
+/// Staging lives in the container temp dir; hive output is a Docker bind-mount.
+/// `rename()` onto that mount is EXDEV, and some 9p implementations delete the
+/// source file when the cross-device rename fails.
+pub(crate) fn publish_tmp_file(tmp: &Path, dest: &Path) -> Result<()> {
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if let Ok(f) = File::open(tmp) {
+        let _ = f.sync_all();
+    }
+    if dest.exists() {
+        fs::remove_file(dest)
+            .with_context(|| format!("remove existing {}", dest.display()))?;
+    }
+    fs::copy(tmp, dest).map_err(|err| {
+        anyhow::anyhow!(
+            "copy {} -> {}: {err} (tmp exists={}, dest_parent exists={})",
+            tmp.display(),
+            dest.display(),
+            tmp.exists(),
+            dest.parent().map(|p| p.exists()).unwrap_or(false)
+        )
+    })?;
+    fs::remove_file(tmp).with_context(|| format!("remove tmp {}", tmp.display()))?;
+    Ok(())
+}
+
+/// Concatenate existing shard parquet files into `dest`, then delete the shards.
+pub fn finalize_parquet_shards(shards: &[PathBuf], dest: &Path) -> Result<usize> {
+    let mut existing: Vec<PathBuf> = shards
+        .iter()
+        .filter(|p| p.is_file())
+        .cloned()
+        .collect();
+    existing.sort();
+    if existing.is_empty() {
+        return Ok(0);
+    }
+    let n = concat_parquet_files(&existing, dest)?;
+    for p in &existing {
+        let _ = fs::remove_file(p);
+    }
+    Ok(n)
+}
 
 fn writer_props(max_row_group_rows: Option<usize>) -> Result<WriterProperties> {
     let zstd = ZstdLevel::try_new(ZSTD_LEVEL).context("invalid zstd level")?;
@@ -79,8 +167,8 @@ impl ParquetSink {
         assume_sorted: bool,
         max_row_group_rows: Option<usize>,
     ) -> Self {
-        // Match Python: path.with_suffix(path.suffix + ".tmp") → file.parquet.tmp
-        let tmp = PathBuf::from(format!("{}.tmp", path.display()));
+        // Stage off the hive bind-mount; see staging_tmp_path.
+        let tmp = staging_tmp_path(&path);
         Self {
             path,
             tmp,
@@ -181,11 +269,7 @@ impl ParquetSink {
             return Ok(None);
         };
         writer.close()?;
-        if self.path.exists() {
-            fs::remove_file(&self.path)?;
-        }
-        fs::rename(&self.tmp, &self.path)
-            .with_context(|| format!("rename {} -> {}", self.tmp.display(), self.path.display()))?;
+        publish_tmp_file(&self.tmp, &self.path)?;
         Ok(Some(self.path))
     }
 
@@ -227,7 +311,7 @@ pub fn concat_parquet_files(shard_paths: &[PathBuf], dest: &Path) -> Result<usiz
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)?;
     }
-    let tmp = PathBuf::from(format!("{}.tmp", dest.display()));
+    let tmp = staging_tmp_path(dest);
     let output = File::create(&tmp).with_context(|| format!("create {}", tmp.display()))?;
 
     let inputs = shard_paths
@@ -279,11 +363,7 @@ pub fn concat_parquet_files(shard_paths: &[PathBuf], dest: &Path) -> Result<usiz
         }
     }
     writer.close()?;
-    if dest.exists() {
-        fs::remove_file(dest)?;
-    }
-    fs::rename(&tmp, dest)
-        .with_context(|| format!("rename {} -> {}", tmp.display(), dest.display()))?;
+    publish_tmp_file(&tmp, dest)?;
     Ok(total_rows as usize)
 }
 
@@ -305,7 +385,7 @@ pub fn merge_parquet_shards(
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)?;
     }
-    let tmp = PathBuf::from(format!("{}.tmp", dest.display()));
+    let tmp = staging_tmp_path(dest);
     let file = File::create(&tmp)?;
     let props = writer_props(None)?;
     let mut writer = ArrowWriter::try_new(file, Arc::new(schema.clone()), Some(props))?;
@@ -325,10 +405,7 @@ pub fn merge_parquet_shards(
             }
         }
         writer.close()?;
-        if dest.exists() {
-            fs::remove_file(dest)?;
-        }
-        fs::rename(&tmp, dest)?;
+        publish_tmp_file(&tmp, dest)?;
         Ok(rows)
     })();
     if result.is_err() {

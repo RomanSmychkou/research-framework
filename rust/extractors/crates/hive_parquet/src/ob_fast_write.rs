@@ -25,7 +25,7 @@ use parquet::schema::types::{ColumnDescPtr, ColumnPath};
 use rayon::prelude::*;
 use std::fs::{self, File};
 use std::io::{Cursor, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use crate::arrow_util::UPDATE_TYPE_LABELS;
@@ -512,7 +512,7 @@ pub fn concat_parquet_bytes(shards: Vec<Vec<u8>>, dest: &Path) -> Result<usize> 
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)?;
     }
-    let tmp = PathBuf::from(format!("{}.tmp", dest.display()));
+    let tmp = crate::sink::staging_tmp_path(dest);
     let output = File::create(&tmp).with_context(|| format!("create {}", tmp.display()))?;
 
     let inputs: Vec<(Bytes, _)> = shards
@@ -569,11 +569,7 @@ pub fn concat_parquet_bytes(shards: Vec<Vec<u8>>, dest: &Path) -> Result<usize> 
         }
     }
     writer.close()?;
-    if dest.exists() {
-        fs::remove_file(dest)?;
-    }
-    fs::rename(&tmp, dest)
-        .with_context(|| format!("rename {} -> {}", tmp.display(), dest.display()))?;
+    crate::sink::publish_tmp_file(&tmp, dest)?;
     Ok(total_rows as usize)
 }
 
