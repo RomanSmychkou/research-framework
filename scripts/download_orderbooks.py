@@ -18,7 +18,6 @@ from urllib.request import Request, urlopen
 
 from download_progress import DownloadProgress
 
-
 BASE_URL = "https://quote-saver.bycsi.com/orderbook/linear/{symbol}/"
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) "

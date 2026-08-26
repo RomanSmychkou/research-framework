@@ -14,11 +14,15 @@ is in [`public_docs/data-layout.md`](../../public_docs/data-layout.md).
 
 ```bash
 cd rust/extractors
-# On Windows with a non-ASCII user profile, set ASCII homes first:
-#   set RUSTUP_HOME=C:\rustup
-#   set CARGO_HOME=C:\cargo
+# Optional: if the user profile path is non-ASCII, point RUSTUP_HOME and
+# CARGO_HOME at ASCII-only directories before invoking cargo.
 cargo build --release -p extract_pt -p extract_ob
 ```
+
+Host Windows GNU builds may copy `.cargo/config.toml.example` to
+`.cargo/config.toml` when `gcc` and `ar` are on PATH. That file is gitignored
+and excluded from the Docker build context so machine-specific linker paths
+cannot leak into the image.
 
 Binaries:
 
@@ -36,12 +40,6 @@ docker compose build app
 The multi-stage Docker build compiles both crates with maturin and installs the
 resulting wheels into the same Python runtime that executes the pipeline. No
 host Rust, C compiler, or maturin installation is required.
-
-Local host build remains available as an optional Rust-development fallback:
-
-```bash
-./build_extract_udfs.sh
-```
 
 Then, inside the application container or a matching Python environment:
 

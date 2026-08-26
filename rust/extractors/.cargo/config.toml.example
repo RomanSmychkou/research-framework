@@ -1,0 +1,7 @@
+# Optional host-only Cargo config for Windows GNU builds.
+# Copy to config.toml locally if `gcc` / `ar` are on PATH.
+# Do not commit machine-specific absolute paths; Docker ignores config.toml.
+
+[target.x86_64-pc-windows-gnu]
+linker = "gcc"
+ar = "ar"

@@ -17,7 +17,6 @@ from urllib.request import Request, urlopen
 
 from download_progress import DownloadProgress
 
-
 BASE_URL = "https://public.bybit.com/spot/{symbol}/"
 DATE_RE = re.compile(r"(?<!\d)(20\d{2}-\d{2}-\d{2})(?!\d)")
 USER_AGENT = (

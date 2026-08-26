@@ -18,6 +18,7 @@ backups
 data_storage/raw_history
 data_storage/parquet_files
 rust/extractors/target
+rust/extractors/.cargo/config.toml
 docs
 
 *.csv

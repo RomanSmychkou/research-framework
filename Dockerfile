@@ -72,6 +72,7 @@ COPY 0*.py ./
 COPY active_declarations ./active_declarations
 COPY scripts ./scripts
 COPY tests ./tests
+COPY containers ./containers
 COPY .env.example ./
 
 RUN python -m pip install --no-cache-dir ".[dev]"

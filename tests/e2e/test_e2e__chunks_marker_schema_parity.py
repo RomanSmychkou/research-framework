@@ -119,6 +119,8 @@ class TestChunksMarkerSchemaParityE2E(unittest.TestCase):
             cls.client.execute("SELECT 1")
         except Exception as exc:
             raise unittest.SkipTest(f"ClickHouse is unavailable for e2e tests: {exc}") from exc
+        if not _SCHEMA_SQL_PATH.is_file():
+            raise unittest.SkipTest(f"schema SQL is missing: {_SCHEMA_SQL_PATH}")
         cls.schema_sql = _SCHEMA_SQL_PATH.read_text(encoding="utf-8")
         cls.create_stmts = _extract_create_table_statements(cls.schema_sql)
         cls.source_db = "crypto_db"

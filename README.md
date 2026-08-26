@@ -13,11 +13,22 @@ artifacts.
 ### 1. Download raw data once
 
 Bybit public-trade and order-book history is downloaded by in-repo scripts.
-No sibling `bybit-parser` checkout is required. The default demonstration
-covers five calendar days, from 2025-08-21 through 2025-08-25 inclusive:
+No host toolchain, sibling checkout, or extra Python packages are required.
+The default demonstration covers five calendar days, from 2025-08-21 through
+2025-08-25 inclusive.
+
+If this machine already has Python 3.11+:
 
 ```bash
 python scripts/download_bybit_history.py BTCUSDT --source both --start 2025-08-21 --end 2025-08-25
+```
+
+Otherwise download through the same Docker image used by the pipeline
+(`--no-deps` skips ClickHouse and PostgreSQL):
+
+```bash
+docker compose run --rm --build --no-deps app \
+  python scripts/download_bybit_history.py BTCUSDT --source both --start 2025-08-21 --end 2025-08-25
 ```
 
 The launcher writes a flat layout under `data_storage/raw_history/{spot_pt,spot_ob}`.
@@ -47,8 +58,15 @@ raw files:
 ./scripts/project-reinit.sh BTCUSDT
 ```
 
-`--skip-upload` is an optional fallback for rerunning downstream stages against
-already initialized databases. It is not part of the primary happy path.
+Run that wrapper from a bash shell on the host; it drives Docker Compose and
+is not meant to be executed inside the app container.
+
+To rerun downstream stages against already initialized databases without
+re-ingesting raw files:
+
+```bash
+docker compose run --rm --build app ./scripts/run_happy_path.sh BTCUSDT --skip-upload
+```
 
 ## Project map
 

@@ -17,7 +17,7 @@ class TestBuildCommand(unittest.TestCase):
         command = _cli.build_command(
             source="public-trades",
             symbols=("BTCUSDT",),
-            output=Path("C:/data/spot_pt"),
+            output=Path("/data/spot_pt"),
             start="2025-01-01",
             end="2025-01-31",
             concurrency=3,
@@ -29,7 +29,7 @@ class TestBuildCommand(unittest.TestCase):
         self.assertIn("--flat-output", command)
         self.assertEqual(
             Path(command[command.index("--output") + 1]),
-            Path("C:/data/spot_pt"),
+            Path("/data/spot_pt"),
         )
         self.assertEqual(command[command.index("--start") + 1], "2025-01-01")
         self.assertEqual(command[command.index("--timeout") + 1], "90.0")
