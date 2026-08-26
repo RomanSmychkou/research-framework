@@ -12,15 +12,15 @@ artifacts.
 
 ### 1. Download raw data once
 
-The downloader discovers the sibling `bybit-parser` checkout automatically.
-The default demonstration covers five calendar days, from 2025-08-21 through
-2025-08-25 inclusive:
+Bybit public-trade and order-book history is downloaded by in-repo scripts.
+No sibling `bybit-parser` checkout is required. The default demonstration
+covers five calendar days, from 2025-08-21 through 2025-08-25 inclusive:
 
 ```bash
 python scripts/download_bybit_history.py BTCUSDT --source both --start 2025-08-21 --end 2025-08-25
 ```
 
-Use `--parser-root PATH` or `BYBIT_PARSER_ROOT` if the parser is elsewhere.
+The launcher writes a flat layout under `data_storage/raw_history/{spot_pt,spot_ob}`.
 Downloading is intentionally separate from the pipeline and is not repeated
 by the happy path or project reset.
 

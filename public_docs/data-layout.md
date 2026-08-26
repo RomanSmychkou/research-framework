@@ -8,6 +8,22 @@ order-book (`ob`), public-trade (`pt`) and computed-entity (`entities`) data.
 Raw files remain an ingestion source. They are not the canonical layout for
 experiment results.
 
+## Raw ingest layout
+
+`scripts/download_bybit_history.py` fetches Bybit dumps into this repository
+and writes a flat layout. External parser checkouts are not used.
+
+```text
+data_storage/raw_history/
+  spot_pt/
+    BTCUSDT_2025-08-21.csv.gz          # day:   SYMBOL_YYYY-MM-DD.csv.gz
+    BTCUSDT-2025-08.csv.gz             # month: SYMBOL-YYYY-MM.csv.gz
+  spot_ob/
+    2025-08-21_BTCUSDT_ob200.data.zip  # YYYY-MM-DD_SYMBOL_obN.data.zip
+```
+
+The default demonstration window is 2025-08-21 through 2025-08-25 inclusive.
+
 ## Directory structure
 
 ```text

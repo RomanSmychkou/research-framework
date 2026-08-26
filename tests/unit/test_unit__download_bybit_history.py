@@ -1,4 +1,4 @@
-"""Tests for the Bybit parser integration launcher."""
+"""Tests for the in-repo Bybit parser launcher."""
 
 from __future__ import annotations
 
@@ -15,7 +15,6 @@ _cli = load_stage("download_bybit_history", "scripts/download_bybit_history.py")
 class TestBuildCommand(unittest.TestCase):
     def test_builds_flat_public_trade_command(self) -> None:
         command = _cli.build_command(
-            parser_root=Path("C:/tools/bybit-parser"),
             source="public-trades",
             symbols=("BTCUSDT",),
             output=Path("C:/data/spot_pt"),
@@ -25,10 +24,8 @@ class TestBuildCommand(unittest.TestCase):
             timeout=90.0,
         )
 
-        self.assertEqual(
-            Path(command[1]),
-            Path("C:/tools/bybit-parser/download_public_trades.py"),
-        )
+        self.assertEqual(Path(command[1]).name, "download_public_trades.py")
+        self.assertEqual(Path(command[1]).parent, _cli.PARSER_SCRIPTS_DIR)
         self.assertIn("--flat-output", command)
         self.assertEqual(
             Path(command[command.index("--output") + 1]),
@@ -41,18 +38,12 @@ class TestBuildCommand(unittest.TestCase):
 class TestRun(unittest.TestCase):
     def test_runs_each_source_into_ingest_directories(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            parser_root = Path(tmp) / "bybit-parser"
-            parser_root.mkdir()
-            (parser_root / "download_public_trades.py").touch()
-            (parser_root / "download_orderbooks.py").touch()
             output_root = Path(tmp) / "raw_history"
             args = _cli.parse_args(
                 [
                     "btcusdt",
                     "--source",
                     "both",
-                    "--parser-root",
-                    str(parser_root),
                     "--output-root",
                     str(output_root),
                 ]
@@ -78,6 +69,10 @@ class TestRun(unittest.TestCase):
                     for command in commands
                 )
             )
+
+    def test_rejects_external_parser_root(self) -> None:
+        with self.assertRaises(SystemExit):
+            _cli.parse_args(["BTCUSDT", "--parser-root", "/tmp/bybit-parser"])
 
 
 if __name__ == "__main__":
