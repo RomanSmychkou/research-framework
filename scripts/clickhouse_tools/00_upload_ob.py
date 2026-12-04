@@ -19,7 +19,7 @@ import sys
 import tempfile
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from datetime import date, timedelta
+from datetime import date
 from pathlib import Path
 from typing import Any
 from zipfile import ZipFile
@@ -45,6 +45,7 @@ from CH_ingest.parse_utils import (  # noqa: E402
 from quant_system import quant_env  # noqa: E402
 from quant_system.time_formatting import as_utc_date  # noqa: E402
 
+_SYMBOL_RE = re.compile(r"^[A-Z0-9]+$")
 _TABLE_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$")
 _INSERT_MIN_ROWS = 1_000
 _DEFAULT_BATCH_ROWS = 40_000
@@ -317,11 +318,36 @@ def upload_file_parallel(
         return total
 
 
-_SYMBOL_RE = re.compile(r"^[A-Z0-9]+$")
+_TS_FIELD_RE = re.compile(rb'"ts":(\d+)')
 
 
-def build_replace_day_sql(table: str, symbol: str, day: date) -> str:
-    """ALTER DELETE for one symbol and one UTC calendar day of order-book rows.
+def scan_ts_bounds_ms(path: Path) -> tuple[int, int] | None:
+    """Min/max top-level ``ts`` (ms) in one order-book ZIP, without full JSON parsing.
+
+    Day files can spill past midnight, so the actual bounds, not the calendar day,
+    define the rows a re-upload replaces.
+    """
+    lo: int | None = None
+    hi: int | None = None
+    archive, stream = _open_zip_member(path)
+    try:
+        for line in stream:
+            matched = _TS_FIELD_RE.search(line)
+            if matched is None:
+                continue
+            ts = int(matched.group(1))
+            lo = ts if lo is None or ts < lo else lo
+            hi = ts if hi is None or ts > hi else hi
+    finally:
+        stream.close()
+        archive.close()
+    if lo is None or hi is None:
+        return None
+    return lo, hi
+
+
+def build_replace_range_sql(table: str, symbol: str, min_ms: int, max_ms: int) -> str:
+    """ALTER DELETE for one symbol's order-book rows in an inclusive ms range.
 
     Order-book rows carry the symbol only inside ``topic`` (e.g. ``orderbook.200.BTCUSDT``).
     Values are validated and inlined: mutations store their command text, so the
@@ -331,21 +357,30 @@ def build_replace_day_sql(table: str, symbol: str, day: date) -> str:
     symbol = symbol.upper()
     if not _SYMBOL_RE.fullmatch(symbol):
         raise ValueError(f"Invalid symbol: {symbol!r}")
-    day_start = day.isoformat()
-    day_end = (day + timedelta(days=1)).isoformat()
+    min_ms, max_ms = int(min_ms), int(max_ms)
+    if min_ms > max_ms:
+        raise ValueError("min_ms must be <= max_ms")
     return (
         f"ALTER TABLE {table} DELETE "
         f"WHERE endsWith(topic, '.{symbol}') "
-        f"AND exchange_ts >= toDateTime64('{day_start} 00:00:00', 6, 'UTC') "
-        f"AND exchange_ts < toDateTime64('{day_end} 00:00:00', 6, 'UTC')"
+        f"AND exchange_ts >= fromUnixTimestamp64Milli(toInt64({min_ms}), 'UTC') "
+        f"AND exchange_ts <= fromUnixTimestamp64Milli(toInt64({max_ms}), 'UTC')"
     )
 
 
-def delete_existing_days(client: Any, table: str, symbol_days: set[tuple[str, date]]) -> None:
-    """Drop rows that a re-upload would duplicate; waits for each mutation to finish."""
-    for symbol, day in sorted(symbol_days):
+def delete_existing_ranges(
+    client: Any,
+    table: str,
+    files: list[tuple[str, Path]],
+    scan: Any = scan_ts_bounds_ms,
+) -> None:
+    """Drop rows a re-upload would duplicate; waits for each mutation to finish."""
+    for symbol, path in files:
+        bounds = scan(path)
+        if bounds is None:
+            continue
         client.command(
-            build_replace_day_sql(table, symbol, day),
+            build_replace_range_sql(table, symbol, *bounds),
             settings={"mutations_sync": 2},
         )
 
@@ -411,7 +446,7 @@ def main() -> None:
         action=argparse.BooleanOptionalAction,
         default=False,
         help=(
-            "ALTER DELETE existing rows for each selected symbol/day before insert, "
+            "ALTER DELETE existing rows in each selected file's time range before insert, "
             "so re-uploading the same files does not duplicate rows."
         ),
     )
@@ -443,7 +478,7 @@ def main() -> None:
     if start_day is not None and end_day is not None and start_day >= end_day:
         parser.error("--start must be earlier than --end")
     selected: list[tuple[str, Path]] = []
-    symbol_days: set[tuple[str, date]] = set()
+    replace_files: list[tuple[str, Path]] = []
     for name in names:
         year, month, day, symbol, _ = parse_orderbook_filename(name)
         file_day = date(year, month, day)
@@ -456,7 +491,7 @@ def main() -> None:
         if args.max_files is not None and len(selected) >= args.max_files:
             break
         selected.append((name, folder / name))
-        symbol_days.add((symbol.upper(), file_day))
+        replace_files.append((symbol.upper(), folder / name))
     if not selected:
         raise SystemExit(
             "No order-book files matched --symbols/--start/--end/--max-files "
@@ -466,7 +501,7 @@ def main() -> None:
     if args.replace_range:
         client = _make_client()
         try:
-            delete_existing_days(client, table, symbol_days)
+            delete_existing_ranges(client, table, replace_files)
         finally:
             client.close()
 

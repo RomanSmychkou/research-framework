@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import tempfile
 import unittest
-from datetime import date
+import zipfile
+from pathlib import Path
 
 from tests.stage_import import load_stage
 
@@ -17,34 +19,51 @@ class _RecordingClient:
 
 
 class TestOrderBookReplaceRange(unittest.TestCase):
-    def test_sql_targets_one_symbol_and_one_utc_day(self) -> None:
-        sql = _ob.build_replace_day_sql("spot_orderbook", "btcusdt", date(2025, 8, 31))
+    def test_sql_targets_one_symbol_and_inclusive_ms_range(self) -> None:
+        sql = _ob.build_replace_range_sql("spot_orderbook", "btcusdt", 1000, 2027)
 
         self.assertEqual(
             sql,
             "ALTER TABLE spot_orderbook DELETE "
             "WHERE endsWith(topic, '.BTCUSDT') "
-            "AND exchange_ts >= toDateTime64('2025-08-31 00:00:00', 6, 'UTC') "
-            "AND exchange_ts < toDateTime64('2025-09-01 00:00:00', 6, 'UTC')",
+            "AND exchange_ts >= fromUnixTimestamp64Milli(toInt64(1000), 'UTC') "
+            "AND exchange_ts <= fromUnixTimestamp64Milli(toInt64(2027), 'UTC')",
         )
 
-    def test_rejects_unsafe_table_or_symbol(self) -> None:
+    def test_rejects_unsafe_table_symbol_or_range(self) -> None:
         with self.assertRaises(ValueError):
-            _ob.build_replace_day_sql("spot_orderbook; DROP TABLE x", "BTCUSDT", date(2025, 8, 21))
+            _ob.build_replace_range_sql("spot_orderbook; DROP TABLE x", "BTCUSDT", 1, 2)
         with self.assertRaises(ValueError):
-            _ob.build_replace_day_sql("spot_orderbook", "BTC' OR 1=1 --", date(2025, 8, 21))
+            _ob.build_replace_range_sql("spot_orderbook", "BTC' OR 1=1 --", 1, 2)
+        with self.assertRaises(ValueError):
+            _ob.build_replace_range_sql("spot_orderbook", "BTCUSDT", 3, 2)
 
-    def test_delete_existing_days_waits_for_each_mutation(self) -> None:
+    def test_scan_uses_top_level_ts_including_spill_past_midnight(self) -> None:
+        lines = [
+            b'{"topic":"orderbook.200.BTCUSDT","ts":1755820800500,"type":"delta",'
+            b'"data":{"u":2,"seq":2},"cts":1}',
+            b'{"topic":"orderbook.200.BTCUSDT","ts":1755734400028,"type":"snapshot",'
+            b'"data":{"u":1,"seq":1},"cts":9999999999999}',
+            b"",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "2025-08-21_BTCUSDT_ob200.data.zip"
+            with zipfile.ZipFile(path, "w") as zf:
+                zf.writestr("2025-08-21_BTCUSDT_ob200.data", b"\n".join(lines))
+            self.assertEqual(_ob.scan_ts_bounds_ms(path), (1755734400028, 1755820800500))
+
+    def test_delete_existing_ranges_waits_for_each_mutation(self) -> None:
         client = _RecordingClient()
-        _ob.delete_existing_days(
+        bounds = {Path("a.zip"): (1, 2), Path("b.zip"): None, Path("c.zip"): (5, 9)}
+        _ob.delete_existing_ranges(
             client,
             "spot_orderbook",
-            {("BTCUSDT", date(2025, 8, 22)), ("BTCUSDT", date(2025, 8, 21))},
+            [("BTCUSDT", Path("a.zip")), ("BTCUSDT", Path("b.zip")), ("BTCUSDT", Path("c.zip"))],
+            scan=bounds.__getitem__,
         )
 
         self.assertEqual(len(client.calls), 2)
-        self.assertIn("2025-08-21 00:00:00", client.calls[0][0])
-        self.assertIn("2025-08-22 00:00:00", client.calls[1][0])
+        self.assertIn("toInt64(9)", client.calls[1][0])
         for _, settings in client.calls:
             self.assertEqual(settings, {"mutations_sync": 2})
 
