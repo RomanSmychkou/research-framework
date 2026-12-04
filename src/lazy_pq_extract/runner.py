@@ -61,7 +61,7 @@ def load_chunks_for_result_hash(
     subtypes: Sequence[str],
 ) -> list[ChunkInstance]:
     sql = f"""
-SELECT
+SELECT DISTINCT
     chunk_hash,
     chunk_type,
     chunk_subtype,
