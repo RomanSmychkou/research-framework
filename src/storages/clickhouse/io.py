@@ -105,16 +105,17 @@ def delete_table_range(
     where, params = symbol_time_where(symbol, start, end, end_inclusive=end_inclusive)
     sql = f"ALTER TABLE {database}.{table} DELETE WHERE {' AND '.join(where)}"
     try:
-        client.execute(sql, params)
+        # Wait for the mutation so re-inserted rows are never read alongside stale ones.
+        client.execute(sql, params, settings={"mutations_sync": 2})
     except ServerException as exc:
         if exc.code == 497:
             raise SystemExit(
                 f"ClickHouse refused ALTER DELETE on {database}.{table} "
                 "(need ALTER DELETE grant).\n"
                 "Run as admin, e.g.:\n"
-                f"  GRANT ALTER DELETE ON {database}.{table} TO collector;\n"
-                "Updated default grants: containers/clickhouse_db/clickhouse/"
-                "docker-entrypoint-initdb.d/init.sql"
+                f"  GRANT ALTER DELETE ON {database}.{table} TO <your_clickhouse_user>;\n"
+                "Schema: containers/clickhouse_db/clickhouse/"
+                "docker-entrypoint-initdb.d/01-schema.sql"
             ) from exc
         raise
 
@@ -605,9 +606,9 @@ def delete_features_kv_range(
             raise SystemExit(
                 "ClickHouse refused ALTER DELETE on entities_kv (need ALTER DELETE grant).\n"
                 "Run as admin, e.g.:\n"
-                f"  GRANT ALTER DELETE ON {database}.entities_kv TO collector;\n"
-                "Updated default grants: containers/clickhouse_db/clickhouse/"
-                "docker-entrypoint-initdb.d/init.sql"
+                f"  GRANT ALTER DELETE ON {database}.entities_kv TO <your_clickhouse_user>;\n"
+                "Schema: containers/clickhouse_db/clickhouse/"
+                "docker-entrypoint-initdb.d/01-schema.sql"
             ) from exc
         raise
 

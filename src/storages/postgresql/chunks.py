@@ -257,6 +257,8 @@ def insert_process_config(
             "git_hash",
         ),
         rows=[row],
+        # config_hash is the primary key: re-running an identical config reuses it.
+        on_conflict_do_nothing=True,
     )
 
 

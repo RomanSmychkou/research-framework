@@ -78,7 +78,7 @@ run_step() {
 echo "Running happy path for symbol=${SYMBOL}, max_rows_batch=${MAX_ROWS_BATCH}, skip_upload=${SKIP_UPLOAD}, start=${START_DATE}, end=${END_DATE}"
 
 if [[ "${SKIP_UPLOAD}" != "true" ]]; then
-  run_step "00_upload_pt.py" "${PYTHON}" ./scripts/clickhouse_tools/00_upload_pt.py --force --symbols "${SYMBOL}" --max-upload-rows "${UPLOAD_ROWS_LIMIT}" --start "${START_DATE}"
+  run_step "00_upload_pt.py" "${PYTHON}" ./scripts/clickhouse_tools/00_upload_pt.py --force --replace-range --symbols "${SYMBOL}" --max-upload-rows "${UPLOAD_ROWS_LIMIT}" --start "${START_DATE}"
   run_step "00_upload_ob.py" "${PYTHON}" ./scripts/clickhouse_tools/00_upload_ob.py --symbols "${SYMBOL}" --start "${START_DATE}" --end "${END_DATE}"
 else
   echo "Skipping ClickHouse ingest (00_upload_pt.py, 00_upload_ob.py)."

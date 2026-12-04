@@ -1,5 +1,5 @@
 -- Quant pipeline schema (crypto_db). Runs on first ClickHouse start (empty volume).
--- Source of truth: ../init.sql — keep both files in sync.
+-- This file is the single source of truth for the ClickHouse schema.
 
 CREATE DATABASE IF NOT EXISTS crypto_db;
 
@@ -26,11 +26,10 @@ SETTINGS index_granularity = 8192;
 CREATE TABLE IF NOT EXISTS crypto_db.spot_orderbook (
     topic LowCardinality(String),
     update_type Enum8('snapshot' = 1, 'delta' = 2),
-    exchange_ts DateTime64(6, 'UTC') CODEC(Delta, ZSTD(3)), --ts
-    
-     -- cts это время matching engine. для меня некритична      ИГНОРИРУЕМ
-    update_id Int64, -- u       IF U=1 THEN THIS IS SNAPSHOT. PARITY: IF U=1 THEN THIS TYPE==SNAPSHOT ELSE RAISE ERROR
-    sequence_number Int64, -- seq     ЭТО ПОРЯДКОВЫЙ НОМЕР ПАКЕТА. Использовать для дедупа
+    exchange_ts DateTime64(6, 'UTC') CODEC(Delta, ZSTD(3)), -- Bybit `ts`
+    -- Bybit `cts` (matching-engine time) is intentionally not stored.
+    update_id Int64, -- Bybit `u`; u = 1 marks a snapshot (must match update_type)
+    sequence_number Int64, -- Bybit `seq`; per-message sequence number
 
     asks Array(Tuple(price Float64, volume Float64)) CODEC(Gorilla, ZSTD(3)),
     bids Array(Tuple(price Float64, volume Float64)) CODEC(Gorilla, ZSTD(3)),
