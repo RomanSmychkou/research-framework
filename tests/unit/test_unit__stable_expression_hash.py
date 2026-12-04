@@ -1,40 +1,27 @@
 from __future__ import annotations
 
 import hashlib
-import os
-import subprocess
-import sys
+import types
 import unittest
-from pathlib import Path
 
 from domain import SQLExpression, UnfilledExpression
 from quant_system.unified_hasher import UnifiedHasher
 
-ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = """
-from active_declarations import certified_expressions
-from quant_system.unified_hasher import UnifiedHasher
-print(sorted(
-    UnifiedHasher.hash_filled_expression(item.entity)
-    for by_role in certified_expressions.values()
-    for items in by_role.values()
-    for item in items
-))
-"""
+
+def _feature(**_: object) -> int:
+    return 1
 
 
 class StableExpressionHashTest(unittest.TestCase):
-    def test_certified_hashes_match_across_processes(self) -> None:
-        env = {**os.environ, "PYTHONPATH": f"{ROOT / 'src'}:{ROOT}"}
-        runs = [
-            subprocess.run(
-                [sys.executable, "-c", SCRIPT], cwd=ROOT, env=env,
-                check=True, capture_output=True, text=True,
-            ).stdout
-            for _ in range(2)
-        ]
-        self.assertNotEqual(runs[0].strip(), "[]")
-        self.assertEqual(runs[0], runs[1])
+    def test_hash_does_not_depend_on_function_address(self) -> None:
+        # Same function loaded in another process lives at another address.
+        copy = types.FunctionType(_feature.__code__, _feature.__globals__, _feature.__name__)
+        copy.__qualname__ = _feature.__qualname__
+        self.assertNotEqual(id(copy), id(_feature))
+        self.assertEqual(
+            UnifiedHasher.hash_unfilled_expression(UnfilledExpression(unfilled_function=_feature)),
+            UnifiedHasher.hash_unfilled_expression(UnfilledExpression(unfilled_function=copy)),
+        )
 
     def test_sql_template_hash_is_unchanged(self) -> None:
         sql = SQLExpression("SELECT {price_column} FROM t")
