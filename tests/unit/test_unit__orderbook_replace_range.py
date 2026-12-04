@@ -19,24 +19,28 @@ class _RecordingClient:
 
 
 class TestOrderBookReplaceRange(unittest.TestCase):
-    def test_sql_targets_one_symbol_and_inclusive_ms_range(self) -> None:
-        sql = _ob.build_replace_range_sql("spot_orderbook", "btcusdt", 1000, 2027)
+    def test_sql_targets_one_symbol_and_inclusive_ms_ranges(self) -> None:
+        sql = _ob.build_replace_range_sql("spot_orderbook", "btcusdt", [(1000, 2027), (5000, 6000)])
 
         self.assertEqual(
             sql,
             "ALTER TABLE spot_orderbook DELETE "
             "WHERE endsWith(topic, '.BTCUSDT') "
-            "AND exchange_ts >= fromUnixTimestamp64Milli(toInt64(1000), 'UTC') "
-            "AND exchange_ts <= fromUnixTimestamp64Milli(toInt64(2027), 'UTC')",
+            "AND ((exchange_ts >= fromUnixTimestamp64Milli(toInt64(1000), 'UTC') "
+            "AND exchange_ts <= fromUnixTimestamp64Milli(toInt64(2027), 'UTC')) OR "
+            "(exchange_ts >= fromUnixTimestamp64Milli(toInt64(5000), 'UTC') "
+            "AND exchange_ts <= fromUnixTimestamp64Milli(toInt64(6000), 'UTC')))",
         )
 
     def test_rejects_unsafe_table_symbol_or_range(self) -> None:
         with self.assertRaises(ValueError):
-            _ob.build_replace_range_sql("spot_orderbook; DROP TABLE x", "BTCUSDT", 1, 2)
+            _ob.build_replace_range_sql("spot_orderbook; DROP TABLE x", "BTCUSDT", [(1, 2)])
         with self.assertRaises(ValueError):
-            _ob.build_replace_range_sql("spot_orderbook", "BTC' OR 1=1 --", 1, 2)
+            _ob.build_replace_range_sql("spot_orderbook", "BTC' OR 1=1 --", [(1, 2)])
         with self.assertRaises(ValueError):
-            _ob.build_replace_range_sql("spot_orderbook", "BTCUSDT", 3, 2)
+            _ob.build_replace_range_sql("spot_orderbook", "BTCUSDT", [(3, 2)])
+        with self.assertRaises(ValueError):
+            _ob.build_replace_range_sql("spot_orderbook", "BTCUSDT", [])
 
     def test_scan_uses_top_level_ts_including_spill_past_midnight(self) -> None:
         lines = [
@@ -52,7 +56,7 @@ class TestOrderBookReplaceRange(unittest.TestCase):
                 zf.writestr("2025-08-21_BTCUSDT_ob200.data", b"\n".join(lines))
             self.assertEqual(_ob.scan_ts_bounds_ms(path), (1755734400028, 1755820800500))
 
-    def test_delete_existing_ranges_waits_for_each_mutation(self) -> None:
+    def test_delete_existing_ranges_issues_one_awaited_mutation_per_symbol(self) -> None:
         client = _RecordingClient()
         bounds = {Path("a.zip"): (1, 2), Path("b.zip"): None, Path("c.zip"): (5, 9)}
         _ob.delete_existing_ranges(
@@ -62,8 +66,9 @@ class TestOrderBookReplaceRange(unittest.TestCase):
             scan=bounds.__getitem__,
         )
 
-        self.assertEqual(len(client.calls), 2)
-        self.assertIn("toInt64(9)", client.calls[1][0])
+        self.assertEqual(len(client.calls), 1)
+        self.assertIn("toInt64(2)", client.calls[0][0])
+        self.assertIn("toInt64(9)", client.calls[0][0])
         for _, settings in client.calls:
             self.assertEqual(settings, {"mutations_sync": 2})
 

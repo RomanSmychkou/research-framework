@@ -346,8 +346,11 @@ def scan_ts_bounds_ms(path: Path) -> tuple[int, int] | None:
     return lo, hi
 
 
-def build_replace_range_sql(table: str, symbol: str, min_ms: int, max_ms: int) -> str:
-    """ALTER DELETE for one symbol's order-book rows in an inclusive ms range.
+def build_replace_range_sql(table: str, symbol: str, ranges: list[tuple[int, int]]) -> str:
+    """One ALTER DELETE for a symbol's order-book rows in inclusive ms ranges.
+
+    A single mutation rewrites each affected part once; one mutation per file
+    would rewrite the whole monthly partition once per file.
 
     Order-book rows carry the symbol only inside ``topic`` (e.g. ``orderbook.200.BTCUSDT``).
     Values are validated and inlined: mutations store their command text, so the
@@ -357,15 +360,14 @@ def build_replace_range_sql(table: str, symbol: str, min_ms: int, max_ms: int) -
     symbol = symbol.upper()
     if not _SYMBOL_RE.fullmatch(symbol):
         raise ValueError(f"Invalid symbol: {symbol!r}")
-    min_ms, max_ms = int(min_ms), int(max_ms)
-    if min_ms > max_ms:
-        raise ValueError("min_ms must be <= max_ms")
-    return (
-        f"ALTER TABLE {table} DELETE "
-        f"WHERE endsWith(topic, '.{symbol}') "
-        f"AND exchange_ts >= fromUnixTimestamp64Milli(toInt64({min_ms}), 'UTC') "
-        f"AND exchange_ts <= fromUnixTimestamp64Milli(toInt64({max_ms}), 'UTC')"
+    if not ranges or any(int(lo) > int(hi) for lo, hi in ranges):
+        raise ValueError("ranges must be non-empty with min_ms <= max_ms")
+    conditions = " OR ".join(
+        f"(exchange_ts >= fromUnixTimestamp64Milli(toInt64({int(lo)}), 'UTC') "
+        f"AND exchange_ts <= fromUnixTimestamp64Milli(toInt64({int(hi)}), 'UTC'))"
+        for lo, hi in ranges
     )
+    return f"ALTER TABLE {table} DELETE WHERE endsWith(topic, '.{symbol}') AND ({conditions})"
 
 
 def delete_existing_ranges(
@@ -374,13 +376,15 @@ def delete_existing_ranges(
     files: list[tuple[str, Path]],
     scan: Any = scan_ts_bounds_ms,
 ) -> None:
-    """Drop rows a re-upload would duplicate; waits for each mutation to finish."""
+    """Drop rows a re-upload would duplicate: one mutation per symbol, awaited."""
+    ranges: dict[str, list[tuple[int, int]]] = {}
     for symbol, path in files:
         bounds = scan(path)
-        if bounds is None:
-            continue
+        if bounds is not None:
+            ranges.setdefault(symbol, []).append(bounds)
+    for symbol, symbol_ranges in ranges.items():
         client.command(
-            build_replace_range_sql(table, symbol, *bounds),
+            build_replace_range_sql(table, symbol, symbol_ranges),
             settings={"mutations_sync": 2},
         )
 
