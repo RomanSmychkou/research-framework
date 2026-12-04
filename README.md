@@ -1,4 +1,4 @@
-# Research Framework
+# Research Setup
 
 Docker-first Python/Rust framework for reproducible market-microstructure
 research, feature/target computation, and leakage-aware dataset preparation.
