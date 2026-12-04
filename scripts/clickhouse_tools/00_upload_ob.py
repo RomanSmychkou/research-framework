@@ -19,7 +19,7 @@ import sys
 import tempfile
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 from zipfile import ZipFile
@@ -317,6 +317,39 @@ def upload_file_parallel(
         return total
 
 
+_SYMBOL_RE = re.compile(r"^[A-Z0-9]+$")
+
+
+def build_replace_day_sql(table: str, symbol: str, day: date) -> str:
+    """ALTER DELETE for one symbol and one UTC calendar day of order-book rows.
+
+    Order-book rows carry the symbol only inside ``topic`` (e.g. ``orderbook.200.BTCUSDT``).
+    Values are validated and inlined: mutations store their command text, so the
+    statement must not depend on per-request query parameters.
+    """
+    table = _validate_table_name(table)
+    symbol = symbol.upper()
+    if not _SYMBOL_RE.fullmatch(symbol):
+        raise ValueError(f"Invalid symbol: {symbol!r}")
+    day_start = day.isoformat()
+    day_end = (day + timedelta(days=1)).isoformat()
+    return (
+        f"ALTER TABLE {table} DELETE "
+        f"WHERE endsWith(topic, '.{symbol}') "
+        f"AND exchange_ts >= toDateTime64('{day_start} 00:00:00', 6, 'UTC') "
+        f"AND exchange_ts < toDateTime64('{day_end} 00:00:00', 6, 'UTC')"
+    )
+
+
+def delete_existing_days(client: Any, table: str, symbol_days: set[tuple[str, date]]) -> None:
+    """Drop rows that a re-upload would duplicate; waits for each mutation to finish."""
+    for symbol, day in sorted(symbol_days):
+        client.command(
+            build_replace_day_sql(table, symbol, day),
+            settings={"mutations_sync": 2},
+        )
+
+
 def _upload_one(args: tuple[str, str, str, int]) -> tuple[str, int]:
     name, path_str, table, batch_rows = args
     return name, upload_file(Path(path_str), table=table, batch_rows=batch_rows)
@@ -373,6 +406,15 @@ def main() -> None:
         help="Destination table (default: spot_orderbook).",
     )
     parser.add_argument("--symbols", nargs="+", default=None)
+    parser.add_argument(
+        "--replace-range",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help=(
+            "ALTER DELETE existing rows for each selected symbol/day before insert, "
+            "so re-uploading the same files does not duplicate rows."
+        ),
+    )
     args = parser.parse_args()
     if args.workers < 1:
         parser.error("--workers must be >= 1")
@@ -401,6 +443,7 @@ def main() -> None:
     if start_day is not None and end_day is not None and start_day >= end_day:
         parser.error("--start must be earlier than --end")
     selected: list[tuple[str, Path]] = []
+    symbol_days: set[tuple[str, date]] = set()
     for name in names:
         year, month, day, symbol, _ = parse_orderbook_filename(name)
         file_day = date(year, month, day)
@@ -413,11 +456,19 @@ def main() -> None:
         if args.max_files is not None and len(selected) >= args.max_files:
             break
         selected.append((name, folder / name))
+        symbol_days.add((symbol.upper(), file_day))
     if not selected:
         raise SystemExit(
             "No order-book files matched --symbols/--start/--end/--max-files "
             f"under {folder}."
         )
+
+    if args.replace_range:
+        client = _make_client()
+        try:
+            delete_existing_days(client, table, symbol_days)
+        finally:
+            client.close()
 
     started = time.perf_counter()
     rows = 0
