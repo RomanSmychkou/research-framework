@@ -20,6 +20,7 @@ def postgres_insert_rows(
     table: str,
     columns: Sequence[str],
     rows: list[tuple[Any, ...]],
+    on_conflict_do_nothing: bool = False,
 ) -> None:
     if not rows:
         return
@@ -28,6 +29,8 @@ def postgres_insert_rows(
         f"INSERT INTO {database}.{table} ({', '.join(columns)}) "
         f"VALUES ({placeholders})"
     )
+    if on_conflict_do_nothing:
+        sql += " ON CONFLICT DO NOTHING"
     if hasattr(client, "executemany"):
         client.executemany(sql, rows)
         return

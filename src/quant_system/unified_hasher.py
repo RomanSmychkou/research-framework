@@ -57,8 +57,10 @@ class UnifiedHasher:
         required_params_serialized = sorted(
             ".".join(path) for path in unfilled_expression.required_params
         )
+        fn = unfilled_expression.unfilled_function
         data_to_hash = {
-            "unfilled_function": unfilled_expression.unfilled_function.__repr__(),
+            # repr() of a Python function contains its memory address.
+            "unfilled_function": f"{fn.__module__}.{fn.__qualname__}" if hasattr(fn, "__qualname__") else repr(fn),
             "required_params": ",".join(required_params_serialized),
         }
         joined_data = '|'.join(f"{key}={value}" for key, value in data_to_hash.items())

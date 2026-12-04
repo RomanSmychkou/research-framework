@@ -92,6 +92,15 @@ def load_table_bounds(
     return exchange_ts_for_ch(row[0][0]), exchange_ts_for_ch(row[0][1])
 
 
+def _subsecond_safe_params(params: dict[str, Any]) -> dict[str, Any]:
+    """clickhouse-driver renders datetime params without fractional seconds.
+
+    A truncated bound silently shrinks a DELETE range on DateTime64 columns, so
+    datetimes are sent as explicit microsecond strings instead.
+    """
+    return {k: dt_param(v) if isinstance(v, datetime) else v for k, v in params.items()}
+
+
 def delete_table_range(
     client: Client,
     database: str,
@@ -105,16 +114,17 @@ def delete_table_range(
     where, params = symbol_time_where(symbol, start, end, end_inclusive=end_inclusive)
     sql = f"ALTER TABLE {database}.{table} DELETE WHERE {' AND '.join(where)}"
     try:
-        client.execute(sql, params)
+        # Wait for the mutation so re-inserted rows are never read alongside stale ones.
+        client.execute(sql, _subsecond_safe_params(params), settings={"mutations_sync": 2})
     except ServerException as exc:
         if exc.code == 497:
             raise SystemExit(
                 f"ClickHouse refused ALTER DELETE on {database}.{table} "
                 "(need ALTER DELETE grant).\n"
                 "Run as admin, e.g.:\n"
-                f"  GRANT ALTER DELETE ON {database}.{table} TO collector;\n"
-                "Updated default grants: containers/clickhouse_db/clickhouse/"
-                "docker-entrypoint-initdb.d/init.sql"
+                f"  GRANT ALTER DELETE ON {database}.{table} TO <your_clickhouse_user>;\n"
+                "Schema: containers/clickhouse_db/clickhouse/"
+                "docker-entrypoint-initdb.d/01-schema.sql"
             ) from exc
         raise
 
@@ -599,15 +609,16 @@ def delete_features_kv_range(
         params["filled_expression_hashes"] = normalized_hashes
     sql = f"ALTER TABLE {database}.entities_kv DELETE WHERE {' AND '.join(where)}"
     try:
-        client.execute(sql, params)
+        # Wait for the mutation so recomputed rows are never read alongside stale ones.
+        client.execute(sql, _subsecond_safe_params(params), settings={"mutations_sync": 2})
     except ServerException as exc:
         if exc.code == 497:
             raise SystemExit(
                 "ClickHouse refused ALTER DELETE on entities_kv (need ALTER DELETE grant).\n"
                 "Run as admin, e.g.:\n"
-                f"  GRANT ALTER DELETE ON {database}.entities_kv TO collector;\n"
-                "Updated default grants: containers/clickhouse_db/clickhouse/"
-                "docker-entrypoint-initdb.d/init.sql"
+                f"  GRANT ALTER DELETE ON {database}.entities_kv TO <your_clickhouse_user>;\n"
+                "Schema: containers/clickhouse_db/clickhouse/"
+                "docker-entrypoint-initdb.d/01-schema.sql"
             ) from exc
         raise
 

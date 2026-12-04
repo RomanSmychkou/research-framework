@@ -16,19 +16,18 @@ CREATE TABLE IF NOT EXISTS unfilled_expressions (
     created_at TIMESTAMPTZ(6) NOT NULL DEFAULT now(),
     expression_function TEXT NOT NULL,
     required_context_keys TEXT[] NOT NULL,
-    unfilled_expression_hash VARCHAR(64) NOT NULL DEFAULT repeat('0', 64),
+    unfilled_expression_hash VARCHAR(64) PRIMARY KEY,
     git_hash VARCHAR(40) NOT NULL DEFAULT repeat('0', 40)
 );
-CREATE UNIQUE INDEX IF NOT EXISTS unfilled_expressions_expression_hash_idx
-    ON unfilled_expressions (unfilled_expression_hash);
 
 CREATE TABLE IF NOT EXISTS filled_expressions (
     created_at TIMESTAMPTZ(6) NOT NULL DEFAULT now(),
-    unfilled_expression_hash VARCHAR(64) NOT NULL,
+    unfilled_expression_hash VARCHAR(64) NOT NULL
+        REFERENCES unfilled_expressions (unfilled_expression_hash),
     parent_hashes VARCHAR(64)[] NOT NULL DEFAULT '{}',
     role role NOT NULL,
     expression_context TEXT NOT NULL,
-    filled_expression_hash VARCHAR(64) NOT NULL DEFAULT repeat('0', 64),
+    filled_expression_hash VARCHAR(64) PRIMARY KEY,
     git_hash VARCHAR(40) NOT NULL DEFAULT repeat('0', 40)
 );
 CREATE INDEX IF NOT EXISTS filled_expressions_lookup_idx
@@ -47,12 +46,24 @@ CREATE INDEX IF NOT EXISTS entities_kv_lookup_idx
 -- =============================================================================
 -- Process executions and configurations
 -- =============================================================================
+CREATE TABLE IF NOT EXISTS process_configs (
+    created_at TIMESTAMPTZ(6) NOT NULL DEFAULT now(),
+    process_type process_type NOT NULL,
+    config_hash VARCHAR(64) PRIMARY KEY,
+    config_serialized TEXT NOT NULL,
+    git_hash VARCHAR(40) NOT NULL DEFAULT repeat('0', 40)
+);
+CREATE INDEX IF NOT EXISTS process_configs_lookup_idx
+    ON process_configs (process_type, created_at);
+
 CREATE TABLE IF NOT EXISTS process_executions (
     created_at TIMESTAMPTZ(6) NOT NULL,
     symbol TEXT NOT NULL,
     process_type process_type NOT NULL,
     process_hash VARCHAR(64) NOT NULL,
-    config_hash VARCHAR(64) NOT NULL,
+    -- A run cannot be recorded without its persisted configuration.
+    config_hash VARCHAR(64) NOT NULL
+        REFERENCES process_configs (config_hash),
     result_hash VARCHAR(64) NOT NULL,
     git_hash VARCHAR(40) NOT NULL DEFAULT repeat('0', 40)
 );
@@ -60,18 +71,6 @@ CREATE INDEX IF NOT EXISTS process_executions_type_idx
     ON process_executions (process_type);
 CREATE INDEX IF NOT EXISTS process_executions_lookup_idx
     ON process_executions (process_hash, created_at);
-
-CREATE TABLE IF NOT EXISTS process_configs (
-    created_at TIMESTAMPTZ(6) NOT NULL DEFAULT now(),
-    process_type process_type NOT NULL,
-    config_hash VARCHAR(64) NOT NULL,
-    config_serialized TEXT NOT NULL,
-    git_hash VARCHAR(40) NOT NULL DEFAULT repeat('0', 40)
-);
-CREATE INDEX IF NOT EXISTS process_configs_hash_idx
-    ON process_configs (config_hash);
-CREATE INDEX IF NOT EXISTS process_configs_lookup_idx
-    ON process_configs (process_type, created_at);
 
 -- =============================================================================
 -- Chunks

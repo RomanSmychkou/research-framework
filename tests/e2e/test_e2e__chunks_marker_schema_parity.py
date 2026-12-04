@@ -136,11 +136,6 @@ class TestChunksMarkerSchemaParityE2E(unittest.TestCase):
         )
         self.client.execute(create_sql)
 
-    def test_main_e2e_uses_temp_table_with_schema_from_init_sql(self) -> None:
-        raise unittest.SkipTest(
-            "chunk markup is persisted in PostgreSQL; this test still assumes ClickHouse tables"
-        )
-
     def test_schema_of_all_tables_matches_real_database(self) -> None:
         missing_tables = [
             table_name

@@ -257,6 +257,8 @@ def insert_process_config(
             "git_hash",
         ),
         rows=[row],
+        # config_hash is the primary key: re-running an identical config reuses it.
+        on_conflict_do_nothing=True,
     )
 
 
@@ -328,7 +330,7 @@ def load_chunks_for_execution(
     execution: ProcessExecution,
 ) -> list[ChunkInstance]:
     sql = f"""
-SELECT
+SELECT DISTINCT
     chunk_hash,
     chunk_type,
     chunk_subtype,
@@ -444,7 +446,7 @@ def load_trimmed_chunks_for_symbol(
     symbol: str,
 ) -> list[TrimmedChunkHorizon]:
     sql = f"""
-SELECT
+SELECT DISTINCT
     original_chunk_hash,
     trimmed_chunk_hash,
     trimmed_start,

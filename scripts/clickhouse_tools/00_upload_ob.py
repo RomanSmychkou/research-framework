@@ -45,6 +45,7 @@ from CH_ingest.parse_utils import (  # noqa: E402
 from quant_system import quant_env  # noqa: E402
 from quant_system.time_formatting import as_utc_date  # noqa: E402
 
+_SYMBOL_RE = re.compile(r"^[A-Z0-9]+$")
 _TABLE_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$")
 _INSERT_MIN_ROWS = 1_000
 _DEFAULT_BATCH_ROWS = 40_000
@@ -317,6 +318,77 @@ def upload_file_parallel(
         return total
 
 
+_TS_FIELD_RE = re.compile(rb'"ts":(\d+)')
+
+
+def scan_ts_bounds_ms(path: Path) -> tuple[int, int] | None:
+    """Min/max top-level ``ts`` (ms) in one order-book ZIP, without full JSON parsing.
+
+    Day files can spill past midnight, so the actual bounds, not the calendar day,
+    define the rows a re-upload replaces.
+    """
+    lo: int | None = None
+    hi: int | None = None
+    archive, stream = _open_zip_member(path)
+    try:
+        for line in stream:
+            matched = _TS_FIELD_RE.search(line)
+            if matched is None:
+                continue
+            ts = int(matched.group(1))
+            lo = ts if lo is None or ts < lo else lo
+            hi = ts if hi is None or ts > hi else hi
+    finally:
+        stream.close()
+        archive.close()
+    if lo is None or hi is None:
+        return None
+    return lo, hi
+
+
+def build_replace_range_sql(table: str, symbol: str, ranges: list[tuple[int, int]]) -> str:
+    """One ALTER DELETE for a symbol's order-book rows in inclusive ms ranges.
+
+    A single mutation rewrites each affected part once; one mutation per file
+    would rewrite the whole monthly partition once per file.
+
+    Order-book rows carry the symbol only inside ``topic`` (e.g. ``orderbook.200.BTCUSDT``).
+    Values are validated and inlined: mutations store their command text, so the
+    statement must not depend on per-request query parameters.
+    """
+    table = _validate_table_name(table)
+    symbol = symbol.upper()
+    if not _SYMBOL_RE.fullmatch(symbol):
+        raise ValueError(f"Invalid symbol: {symbol!r}")
+    if not ranges or any(int(lo) > int(hi) for lo, hi in ranges):
+        raise ValueError("ranges must be non-empty with min_ms <= max_ms")
+    conditions = " OR ".join(
+        f"(exchange_ts >= fromUnixTimestamp64Milli(toInt64({int(lo)}), 'UTC') "
+        f"AND exchange_ts <= fromUnixTimestamp64Milli(toInt64({int(hi)}), 'UTC'))"
+        for lo, hi in ranges
+    )
+    return f"ALTER TABLE {table} DELETE WHERE endsWith(topic, '.{symbol}') AND ({conditions})"
+
+
+def delete_existing_ranges(
+    client: Any,
+    table: str,
+    files: list[tuple[str, Path]],
+    scan: Any = scan_ts_bounds_ms,
+) -> None:
+    """Drop rows a re-upload would duplicate: one mutation per symbol, awaited."""
+    ranges: dict[str, list[tuple[int, int]]] = {}
+    for symbol, path in files:
+        bounds = scan(path)
+        if bounds is not None:
+            ranges.setdefault(symbol, []).append(bounds)
+    for symbol, symbol_ranges in ranges.items():
+        client.command(
+            build_replace_range_sql(table, symbol, symbol_ranges),
+            settings={"mutations_sync": 2},
+        )
+
+
 def _upload_one(args: tuple[str, str, str, int]) -> tuple[str, int]:
     name, path_str, table, batch_rows = args
     return name, upload_file(Path(path_str), table=table, batch_rows=batch_rows)
@@ -373,6 +445,15 @@ def main() -> None:
         help="Destination table (default: spot_orderbook).",
     )
     parser.add_argument("--symbols", nargs="+", default=None)
+    parser.add_argument(
+        "--replace-range",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help=(
+            "ALTER DELETE existing rows in each selected file's time range before insert, "
+            "so re-uploading the same files does not duplicate rows."
+        ),
+    )
     args = parser.parse_args()
     if args.workers < 1:
         parser.error("--workers must be >= 1")
@@ -401,6 +482,7 @@ def main() -> None:
     if start_day is not None and end_day is not None and start_day >= end_day:
         parser.error("--start must be earlier than --end")
     selected: list[tuple[str, Path]] = []
+    replace_files: list[tuple[str, Path]] = []
     for name in names:
         year, month, day, symbol, _ = parse_orderbook_filename(name)
         file_day = date(year, month, day)
@@ -413,11 +495,19 @@ def main() -> None:
         if args.max_files is not None and len(selected) >= args.max_files:
             break
         selected.append((name, folder / name))
+        replace_files.append((symbol.upper(), folder / name))
     if not selected:
         raise SystemExit(
             "No order-book files matched --symbols/--start/--end/--max-files "
             f"under {folder}."
         )
+
+    if args.replace_range:
+        client = _make_client()
+        try:
+            delete_existing_ranges(client, table, replace_files)
+        finally:
+            client.close()
 
     started = time.perf_counter()
     rows = 0
